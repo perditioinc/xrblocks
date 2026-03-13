@@ -5,7 +5,7 @@ import {getUrlParameter} from '../utils/utils';
 
 import {AIOptions, GeminiOptions, OpenAIOptions} from './AIOptions';
 import {GeminiResponse} from './AITypes';
-import {Gemini, GeminiStartLiveSessionParams} from './Gemini';
+import {Gemini} from './Gemini';
 import {OpenAI} from './OpenAI';
 
 export type ModelClass = Gemini | OpenAI;
@@ -52,7 +52,7 @@ const SUPPORTED_MODELS = {
  */
 export class AI extends Script {
   static dependencies = {aiOptions: AIOptions};
-
+  editorIcon = 'network_intelligence';
   model?: ModelClass;
   lock = false;
   options!: AIOptions;
@@ -79,7 +79,6 @@ export class AI extends Script {
   }
 
   async init({aiOptions}: {aiOptions: AIOptions}) {
-    this.lock = false;
     this.options = aiOptions;
 
     if (!aiOptions.enabled) {
@@ -107,11 +106,11 @@ export class AI extends Script {
     modelOptions: ModelOptions
   ) {
     const apiKey = await this.resolveApiKey(modelOptions);
-    if (!apiKey || !this.isValidApiKey(apiKey)) {
+    if ((!apiKey || !this.isValidApiKey(apiKey)) && !this.hasApiKey()) {
       console.error(`No valid API key found for ${this.options.model}`);
       return;
     }
-    modelOptions.apiKey = apiKey;
+    modelOptions.apiKey = apiKey || '';
     this.model = new ModelClass(modelOptions as GeminiOptions & OpenAIOptions);
     try {
       await this.model.init();
@@ -172,7 +171,7 @@ export class AI extends Script {
   }
 
   isAvailable() {
-    return this.model && this.model.isAvailable() && !this.lock;
+    return this.model && this.model.isAvailable();
   }
 
   async query(
@@ -188,7 +187,7 @@ export class AI extends Script {
   }
 
   async startLiveSession(
-    config: GeminiStartLiveSessionParams = {},
+    config: GoogleGenAITypes.LiveConnectConfig = {},
     model?: string
   ) {
     if (!this.model) {
@@ -197,12 +196,10 @@ export class AI extends Script {
     if (!('isLiveAvailable' in this.model) || !this.model.isLiveAvailable()) {
       throw new Error('Live session is not available for the current model.');
     }
-    this.lock = true;
     try {
       const session = await this.model.startLiveSession(config, model);
       return session;
     } catch (error) {
-      this.lock = false;
       console.error('❌ Failed to start Live session:', error);
       throw error;
     }
@@ -214,8 +211,6 @@ export class AI extends Script {
       await ('stopLiveSession' in this.model && this.model.stopLiveSession());
     } catch (error) {
       console.error('❌ Error stopping Live session:', error);
-    } finally {
-      this.lock = false;
     }
   }
 
@@ -261,7 +256,7 @@ export class AI extends Script {
     prompt: string | string[],
     type: 'image' = 'image',
     systemInstruction = 'Generate an image',
-    model = 'gemini-2.5-flash-image-preview'
+    model = undefined
   ) {
     return this.model!.generate(prompt, type, systemInstruction, model);
   }
@@ -285,6 +280,9 @@ export class AI extends Script {
     if (!this.options) return false;
     const modelOptions = this.options[this.options.model];
     if (!modelOptions) return false;
+
+    if (this.model?.hasApiKey ? await this.model.hasApiKey() : false)
+      return true;
 
     const apiKey = await this.resolveApiKey(modelOptions);
     return apiKey && this.isValidApiKey(apiKey);

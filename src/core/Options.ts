@@ -14,6 +14,7 @@ import {SoundOptions} from '../sound/SoundOptions';
 import {deepMerge} from '../utils/OptionsUtils';
 import {DeepPartial, DeepReadonly} from '../utils/Types';
 import {WorldOptions} from '../world/WorldOptions';
+import {getUrlParameter} from '../utils/utils';
 
 /**
  * Default options for XR controllers, which encompass hands by default in
@@ -30,6 +31,8 @@ export class InputOptions {
   visualization = false;
   /** Whether to show the ray lines extending from the controllers. */
   visualizeRays = false;
+  /** Whether to perform raycast on update. This is needed for the reticle to work properly. */
+  performRaycastOnUpdate = true;
 }
 
 /**
@@ -50,6 +53,9 @@ export class XRTransitionOptions {
   /** The default background color for VR transitions. */
   defaultBackgroundColor = 0xffffff;
 }
+
+const FORM_FACTORS = ['auto', 'xr', 'hud', 'vr', 'desktop', 'mobile'] as const;
+export type FormFactor = (typeof FORM_FACTORS)[number];
 
 /**
  * A central configuration class for the entire XR Blocks system. It aggregates
@@ -111,21 +117,57 @@ export class Options {
    */
   usePostprocessing = false;
 
+  enableSimulator = true;
+
   /**
    * Configuration for the XR session button.
    */
   xrButton = {
+    appTitle: '',
+    appDescription: '',
     enabled: true,
     startText: 'Enter XR',
     endText: 'Exit XR',
     invalidText: 'XR Not Supported',
     startSimulatorText: 'Enter Simulator',
-    enableSimulator: true,
-    showSimulatorButtonOnMobile: false,
-    autostartSimulatorOnDesktop: true,
-    // Whether to always autostart the simulator.
-    autostartSimulator: false,
+    showEnterSimulatorButton: false,
+    // Whether to autostart the simulator even if WebXR is available.
+    alwaysAutostartSimulator: false,
   };
+
+  /**
+   * Which permissions to request before entering the XR session.
+   */
+  permissions = {
+    geolocation: false,
+    camera: false,
+    microphone: false,
+  };
+
+  xrSessionMode: XRSessionMode = 'immersive-ar';
+
+  private _formFactor: FormFactor = 'auto';
+
+  get formFactor() {
+    return this._formFactor;
+  }
+
+  /**
+   * Form factor is a preset that configures the experience for a specific
+   * device type. Currently it only controls whether the simulator is enabled
+   * and should always be autostarted.
+   */
+  set formFactor(formFactor: FormFactor) {
+    this._formFactor = formFactor;
+    this.enableSimulator =
+      formFactor === 'desktop' ||
+      formFactor === 'auto' ||
+      formFactor === 'mobile';
+    this.xrButton.alwaysAutostartSimulator = formFactor === 'desktop';
+    if (formFactor === 'vr') {
+      this.enableVR();
+    }
+  }
 
   /**
    * Constructs the Options object by merging default values with provided
@@ -134,6 +176,27 @@ export class Options {
    */
   constructor(options?: DeepReadonly<DeepPartial<Options>>) {
     deepMerge(this, options);
+    this.parseUrlParams();
+  }
+
+  protected parseUrlParams() {
+    const formFactorUrlParam = getUrlParameter('formFactor');
+    if (
+      formFactorUrlParam &&
+      FORM_FACTORS.includes(formFactorUrlParam as FormFactor)
+    ) {
+      this.formFactor = formFactorUrlParam as FormFactor;
+    }
+  }
+
+  /**
+   * Sets the session mode to VR and disables the simulator passthrough scene.
+   */
+  enableVR() {
+    this.xrSessionMode = 'immersive-vr';
+    this.simulator.scenePath = null;
+    this.simulator.scenePlanesPath = null;
+    return this;
   }
 
   /**
@@ -178,6 +241,7 @@ export class Options {
    * @returns The instance for chaining.
    */
   enableObjectDetection() {
+    this.permissions.camera = true;
     this.world.enableObjectDetection();
     return this;
   }
@@ -189,6 +253,7 @@ export class Options {
    * @returns The instance for chaining.
    */
   enableCamera(facingMode: 'environment' | 'user' = 'environment') {
+    this.permissions.camera = true;
     this.deviceCamera = new DeviceCameraOptions(
       facingMode === 'environment'
         ? xrDeviceCameraEnvironmentOptions
@@ -226,22 +291,12 @@ export class Options {
   }
 
   /**
-   * Enables the Gemini Live feature.
-   * @returns The instance for chaining.
-   */
-  enableGeminiLive() {
-    this.simulator.geminilive = true;
-    return this;
-  }
-
-  /**
    * Enables a standard set of AI features, including Gemini Live.
    * @returns The instance for chaining.
    */
   enableAI() {
     this.ai.enabled = true;
     this.ai.gemini.enabled = true;
-    this.ai.gemini.live.enabled = true;
     return this;
   }
 
@@ -251,6 +306,37 @@ export class Options {
    */
   enableXRTransitions() {
     this.transition.enabled = true;
+    return this;
+  }
+
+  /**
+   * Enables input from hands and controllers.
+   * Note that this is enabled by default and can also be changed at runtime with
+   * xb.core.input.enableControllers() and xb.core.input.disableControllers().
+   * @returns The instance for chaining.
+   */
+  enableControllers() {
+    this.controllers.enabled = true;
+    return this;
+  }
+
+  /**
+   * Sets the title of the app to be displayed above the XR button.
+   * @param title - The title of the app.
+   * @returns The instance for chaining.
+   */
+  setAppTitle(title: string) {
+    this.xrButton.appTitle = title;
+    return this;
+  }
+
+  /**
+   * Sets the description of the app to be displayed above the XR button.
+   * @param description - The description of the app.
+   * @returns The instance for chaining.
+   */
+  setAppDescription(description: string) {
+    this.xrButton.appDescription = description;
     return this;
   }
 }

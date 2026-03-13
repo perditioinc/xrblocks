@@ -17,20 +17,19 @@ import {SimulatorOptions} from '../simulator/SimulatorOptions';
 import {CoreSound} from '../sound/CoreSound';
 import {SoundOptions} from '../sound/SoundOptions';
 import {UI} from '../ui/UI';
-import {onDesktopUserAgent} from '../utils/BrowserUtils';
 import {callInitWithDependencyInjection} from '../utils/DependencyInjection';
 import {loadingSpinnerManager} from '../utils/LoadingSpinnerManager';
 import {traverseUtil} from '../utils/SceneGraphUtils';
 import {DragManager} from '../ux/DragManager';
 import {World} from '../world/World';
 import {WorldOptions} from '../world/WorldOptions';
+import {MeshDetectionOptions} from '../world/mesh/MeshDetectionOptions';
 
 import {Registry} from './components/Registry';
 import {ScreenshotSynthesizer} from './components/ScreenshotSynthesizer';
 import {ScriptsManager} from './components/ScriptsManager';
 import {WaitFrame} from './components/WaitFrame';
 import {
-  IMMERSIVE_AR,
   WebXRSessionEventType,
   WebXRSessionManager,
 } from './components/WebXRSessionManager';
@@ -40,6 +39,8 @@ import {XRTransition} from './components/XRTransition';
 import {Options} from './Options';
 import {Script} from './Script';
 import {User} from './User';
+import {PermissionsManager} from './components/PermissionsManager';
+import {XRSystems} from './components/XRSystems';
 
 /**
  * Core is the central engine of the XR Blocks framework, acting as a
@@ -71,7 +72,7 @@ export class Core {
   input = new Input();
 
   /** The main camera for rendering. */
-  camera!: THREE.PerspectiveCamera;
+  camera = new THREE.PerspectiveCamera();
 
   /** The root scene graph for all objects. */
   scene = new THREE.Scene();
@@ -84,6 +85,9 @@ export class Core {
 
   /** Manages all (spatial) audio playback. */
   sound = new CoreSound();
+
+  /** A container to hold all the systems in the scene hierarchy. */
+  xrSystemsGroup = new XRSystems();
 
   private renderSceneBound = this.renderScene.bind(this);
 
@@ -128,6 +132,7 @@ export class Core {
     camera: THREE.Camera
   ) => void;
   webXRSessionManager?: WebXRSessionManager;
+  permissionsManager = new PermissionsManager();
 
   /**
    * Core is a singleton manager that manages all XR "blocks".
@@ -142,14 +147,14 @@ export class Core {
 
     this.scene.name = 'XR Blocks Scene';
 
-    // Separate calls because spark hijacks THREE.Scene.add and only supports
-    // adding objects one at a time. See
-    // https://github.com/sparkjsdev/spark/blob/0edfc8d9232b8f6eb036d27af57dc40daf94e1f3/src/SparkRenderer.ts#L63
-    this.scene.add(this.user);
-    this.scene.add(this.dragManager);
-    this.scene.add(this.ui);
-    this.scene.add(this.sound);
-    this.scene.add(this.world);
+    this.scene.add(this.xrSystemsGroup);
+    this.xrSystemsGroup.add(
+      this.user,
+      this.dragManager,
+      this.ui,
+      this.sound,
+      this.world
+    );
 
     this.registry.register(this.registry);
     this.registry.register(this.waitFrame);
@@ -164,6 +169,8 @@ export class Core {
     this.registry.register(this.simulator);
     this.registry.register(this.scriptsManager);
     this.registry.register(this.depth);
+    this.registry.register(this.world);
+    this.registry.register(this.xrSystemsGroup);
   }
 
   /**
@@ -180,6 +187,7 @@ export class Core {
     this.registry.register(options.depth, DepthOptions);
     this.registry.register(options.simulator, SimulatorOptions);
     this.registry.register(options.world, WorldOptions);
+    this.registry.register(options.world.meshes, MeshDetectionOptions);
     this.registry.register(options.ai, AIOptions);
     this.registry.register(options.sound, SoundOptions);
     this.registry.register(options.gestures, GestureRecognitionOptions);
@@ -190,11 +198,13 @@ export class Core {
       this.registry.register(this.transition);
     }
 
-    this.camera = new THREE.PerspectiveCamera(
-      /*fov=*/ 90,
-      window.innerWidth / window.innerHeight,
-      /*near=*/ options.camera.near,
-      /*far=*/ options.camera.far
+    this.camera.copy(
+      new THREE.PerspectiveCamera(
+        /*fov=*/ 90,
+        window.innerWidth / window.innerHeight,
+        /*near=*/ options.camera.near,
+        /*far=*/ options.camera.far
+      )
     );
     this.registry.register(this.camera, THREE.Camera);
     this.registry.register(this.camera, THREE.PerspectiveCamera);
@@ -228,6 +238,7 @@ export class Core {
     if (options.controllers.enabled) {
       this.input.init({
         scene: this.scene,
+        systemsGroup: this.xrSystemsGroup,
         options: options,
         renderer: this.renderer,
       });
@@ -258,6 +269,8 @@ export class Core {
         dataFormatPreference: [
           this.options.depth.useFloat32 ? 'float32' : 'luminance-alpha',
         ],
+        depthTypeRequest: options.depth.depthTypeRequest,
+        matchDepthView: options.depth.matchDepthView,
       };
       this.depth.init(
         this.camera,
@@ -272,12 +285,15 @@ export class Core {
       this.user.hands = new Hands(this.input.hands);
       if (options.gestures.enabled) {
         this.gestureRecognition = new GestureRecognition();
-        this.scene.add(this.gestureRecognition);
+        this.xrSystemsGroup.add(this.gestureRecognition);
         this.registry.register(this.gestureRecognition);
       }
     }
     if (options.world.planes.enabled) {
       webXRRequiredFeatures.push('plane-detection');
+    }
+    if (options.world.meshes.enabled) {
+      webXRRequiredFeatures.push('mesh-detection');
     }
 
     // Sets up lighting.
@@ -309,7 +325,7 @@ export class Core {
     this.webXRSessionManager = new WebXRSessionManager(
       this.renderer,
       this.webXRSettings,
-      IMMERSIVE_AR
+      options.xrSessionMode
     );
     this.webXRSessionManager.addEventListener(
       WebXRSessionEventType.SESSION_START,
@@ -321,24 +337,34 @@ export class Core {
     );
 
     // Sets up xrButton.
-    const shouldAutostartSimulator =
-      this.options.xrButton.autostartSimulator ||
-      (this.options.xrButton.autostartSimulatorOnDesktop &&
-        this.options.xrButton.enableSimulator &&
-        onDesktopUserAgent());
+    let shouldAutostartSimulator =
+      this.options.xrButton.alwaysAutostartSimulator;
     if (!shouldAutostartSimulator && options.xrButton.enabled) {
       this.xrButton = new XRButton(
         this.webXRSessionManager,
+        this.permissionsManager,
+        options.xrButton?.appTitle,
+        options.xrButton?.appDescription,
         options.xrButton?.startText,
         options.xrButton?.endText,
         options.xrButton?.invalidText,
         options.xrButton?.startSimulatorText,
-        options.xrButton?.enableSimulator,
-        options.xrButton?.showSimulatorButtonOnMobile,
-        this.startSimulator.bind(this)
+        options.xrButton?.showEnterSimulatorButton,
+        this.startSimulator.bind(this),
+        options.permissions
       );
       document.body.appendChild(this.xrButton.domElement);
     }
+
+    this.webXRSessionManager.addEventListener(
+      WebXRSessionEventType.UNSUPPORTED,
+      () => {
+        if (this.options.enableSimulator) {
+          this.xrButton?.domElement.remove();
+          shouldAutostartSimulator = true;
+        }
+      }
+    );
 
     await this.webXRSessionManager.initialize();
 
@@ -351,7 +377,7 @@ export class Core {
     // Sets up AI services.
     if (options.ai.enabled) {
       this.registry.register(this.ai);
-      this.scene.add(this.ai);
+      this.xrSystemsGroup.add(this.ai);
       // Manually init the script in case other scripts rely on it.
       await this.scriptsManager.initScript(this.ai);
     }
@@ -474,7 +500,7 @@ export class Core {
 
   private async startSimulator() {
     this.xrButton?.domElement.remove();
-    this.scene.add(this.simulator);
+    this.xrSystemsGroup.add(this.simulator);
     await this.scriptsManager.initScript(this.simulator);
     this.onSimulatorStarted();
   }
@@ -484,7 +510,6 @@ export class Core {
    * scripts.
    */
   private onXRSessionEnded() {
-    this.startSimulator();
     this.scriptsManager.onXRSessionEnded();
   }
 

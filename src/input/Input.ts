@@ -6,6 +6,7 @@ import {NUM_HANDS} from '../constants';
 import {Options} from '../core/Options.js';
 import {KeyEvent, Script} from '../core/Script';
 import {Reticle} from '../ui/core/Reticle.js';
+import {Raycaster} from '../core/components/Raycaster';
 
 import {ControllerRayVisual} from './components/ControllerRayVisual';
 import type {
@@ -15,8 +16,17 @@ import type {
 } from './Controller';
 import {GazeController} from './GazeController';
 import {MouseController} from './MouseController';
+import {XRSystems} from '../core/components/XRSystems';
 
-export class ActiveControllers extends THREE.Object3D {}
+export class ActiveControllers extends THREE.Group {
+  type = 'ActiveControllers';
+  name = 'Active Controllers';
+}
+
+export class Reticles extends THREE.Group {
+  type = 'Reticles';
+  name = 'Reticles';
+}
 
 export type HasIgnoreReticleRaycast = {
   ignoreReticleRaycast: boolean;
@@ -35,7 +45,7 @@ export class Input {
   controllers: Controller[] = [];
   controllerGrips: THREE.Group[] = [];
   hands: THREE.XRHandSpace[] = [];
-  raycaster = new THREE.Raycaster();
+  raycaster = new Raycaster();
   initialized = false;
   pivotsEnabled = false;
   gazeController = new GazeController();
@@ -47,7 +57,8 @@ export class Input {
   activeControllers = new ActiveControllers();
   leftController?: Controller;
   rightController?: Controller;
-  scene!: THREE.Scene;
+  reticles = new Reticles();
+  scene?: THREE.Scene;
 
   /**
    * Initializes an instance with XR controllers, grips, hands, raycaster, and
@@ -55,17 +66,21 @@ export class Input {
    */
   init({
     scene,
+    systemsGroup,
     options,
     renderer,
   }: {
     scene: THREE.Scene;
+    systemsGroup: XRSystems;
     options: Options;
     renderer: THREE.WebGLRenderer;
   }) {
-    scene.add(this.activeControllers);
+    this.scene = scene;
+    systemsGroup.add(this.activeControllers, this.reticles);
+
+    this.controllersEnabled = options.controllers.enabled;
 
     this.options = options;
-    this.scene = scene;
 
     const controllers = this.controllers;
     const controllerGrips = this.controllerGrips;
@@ -195,7 +210,7 @@ export class Input {
         ++id;
       }
       controller.reticle.visible = false;
-      this.scene.add(controller.reticle);
+      this.reticles.add(controller.reticle);
     }
   }
 
@@ -206,7 +221,7 @@ export class Input {
   defaultOnSelectStart(event: ControllerEvent) {
     const controller = event.target;
     controller.userData.selected = true;
-    this._setRaycasterFromController(controller);
+    this.setRaycasterFromController(controller);
     this.performRaycastOnScene(controller);
   }
 
@@ -376,7 +391,7 @@ export class Input {
     obj: THREE.Object3D
   ): THREE.Intersection[] {
     controller.updateMatrixWorld();
-    this.raycaster.setFromXRController(controller as THREE.XRTargetRaySpace);
+    this.setRaycasterFromController(controller);
     return this.raycaster.intersectObject(obj, false);
   }
 
@@ -426,9 +441,11 @@ export class Input {
       return;
     }
     controller.updateMatrixWorld();
-    this._setRaycasterFromController(controller);
-    this.performRaycastOnScene(controller);
-    this.updateReticleFromIntersections(controller);
+    if (this.options.controllers.performRaycastOnUpdate) {
+      this.setRaycasterFromController(controller);
+      this.performRaycastOnScene(controller);
+      this.updateReticleFromIntersections(controller);
+    }
   }
 
   /**
@@ -437,7 +454,7 @@ export class Input {
    * `setFromXRController`.
    * @param controller - The controller to cast a ray from.
    */
-  private _setRaycasterFromController(controller: THREE.Object3D) {
+  setRaycasterFromController(controller: THREE.Object3D) {
     controller.getWorldPosition(this.raycaster.ray.origin);
     MATRIX4.identity().extractRotation(controller.matrixWorld);
     this.raycaster.ray.direction
@@ -513,6 +530,7 @@ export class Input {
 
   // Performs the raycast assuming the raycaster is already set up.
   performRaycastOnScene(controller: Controller) {
+    if (!this.scene) return;
     if (!this.intersectionsForController.has(controller)) {
       this.intersectionsForController.set(controller, []);
     }

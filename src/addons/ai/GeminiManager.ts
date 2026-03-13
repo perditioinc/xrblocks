@@ -3,10 +3,13 @@ import * as THREE from 'three';
 import * as xb from 'xrblocks';
 import {AUDIO_CAPTURE_PROCESSOR_CODE} from './AudioCaptureProcessorCode';
 
+const DEFAULT_SCHEDULE_AHEAD_TIME = 1.0;
+
 export interface GeminiManagerEventMap extends THREE.Object3DEventMap {
   inputTranscription: {message: string};
   outputTranscription: {message: string};
   turnComplete: object;
+  interrupted: object;
 }
 
 export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
@@ -19,6 +22,7 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
   audioContext: AudioContext | null = null;
   sourceNode: MediaStreamAudioSourceNode | null = null;
   processorNode: AudioWorkletNode | null = null;
+  queuedSourceNodes = new Set<AudioScheduledSourceNode>();
 
   // AI state
   isAIRunning: boolean = false;
@@ -35,6 +39,12 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
   currentOutputText: string = '';
   tools: xb.Tool[] = [];
 
+  scheduleAheadTime = DEFAULT_SCHEDULE_AHEAD_TIME;
+
+  // Type and quality settings for sending the camera feed to Gemini.
+  cameraMimeType = 'image/jpeg';
+  cameraQuality = 0.8;
+
   constructor() {
     super();
   }
@@ -48,7 +58,7 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
     liveParams,
     model,
   }: {
-    liveParams?: xb.GeminiStartLiveSessionParams;
+    liveParams?: GoogleGenAITypes.LiveConnectConfig;
     model?: string;
   } = {}) {
     if (this.isAIRunning || !this.ai) {
@@ -58,9 +68,9 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
 
     liveParams = liveParams || {};
     liveParams.tools = liveParams.tools || [];
-    for (const tool of this.tools) {
-      liveParams.tools.push(tool.toJSON());
-    }
+    liveParams.tools.push({
+      functionDeclarations: this.tools.map((tool) => tool.toJSON()),
+    });
     try {
       await this.setupAudioCapture();
       await this.startLiveAI(liveParams, model);
@@ -130,7 +140,10 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
     this.processorNode.connect(this.audioContext.destination);
   }
 
-  async startLiveAI(params: xb.GeminiStartLiveSessionParams, model?: string) {
+  async startLiveAI(
+    params: GoogleGenAITypes.LiveConnectConfig,
+    model?: string
+  ) {
     return new Promise<void>((resolve, reject) => {
       this.ai.setLiveCallbacks({
         onopen: () => {
@@ -162,12 +175,12 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
     }, intervalMs);
   }
 
-  captureAndSendScreenshot() {
+  async captureAndSendScreenshot() {
     try {
-      const base64Image = this.xrDeviceCamera!.getSnapshot({
+      const base64Image = await this.xrDeviceCamera!.getSnapshot({
         outputFormat: 'base64',
-        mimeType: 'image/jpeg',
-        quality: 1,
+        mimeType: this.cameraMimeType,
+        quality: this.cameraQuality,
       });
       if (typeof base64Image == 'string') {
         // Strip the data URL prefix if present
@@ -240,17 +253,18 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
   }
 
   scheduleAudioBuffers() {
-    const SCHEDULE_AHEAD_TIME = 0.2;
     while (
       this.audioQueue.length > 0 &&
       this.nextAudioStartTime <=
-        this.audioContext!.currentTime + SCHEDULE_AHEAD_TIME
+        this.audioContext!.currentTime + this.scheduleAheadTime
     ) {
       const audioBuffer = this.audioQueue.shift()!;
       const source = this.audioContext!.createBufferSource();
       source.buffer = audioBuffer!;
       source.connect(this.audioContext!.destination);
       source.onended = () => {
+        source.disconnect();
+        this.queuedSourceNodes.delete(source);
         this.scheduleAudioBuffers();
       };
 
@@ -259,8 +273,19 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
         this.audioContext!.currentTime
       );
       source.start(startTime);
+      this.queuedSourceNodes.add(source);
       this.nextAudioStartTime = startTime + audioBuffer.duration;
     }
+  }
+
+  stopPlayingAudio() {
+    this.audioQueue = [];
+    this.nextAudioStartTime = 0;
+    for (const source of this.queuedSourceNodes) {
+      source.stop();
+      source.disconnect();
+    }
+    this.queuedSourceNodes.clear();
   }
 
   cleanup() {
@@ -332,6 +357,11 @@ export class GeminiManager extends xb.Script<GeminiManagerEventMap> {
         if (text) {
           this.dispatchEvent({type: 'outputTranscription', message: text});
         }
+      }
+
+      if (message.serverContent.interrupted) {
+        this.stopPlayingAudio();
+        this.dispatchEvent({type: 'interrupted'});
       }
 
       if (message.serverContent.turnComplete) {

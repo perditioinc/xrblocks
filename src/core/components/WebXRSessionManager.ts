@@ -1,17 +1,5 @@
 import * as THREE from 'three';
 
-export const IMMERSIVE_AR = 'immersive-ar';
-export const IMMERSIVE_VR = 'immersive-vr';
-
-declare global {
-  interface XRSystem {
-    offerSession?: (
-      mode: XRSessionMode,
-      sessionInit?: XRSessionInit
-    ) => Promise<XRSession>;
-  }
-}
-
 // Event type definitions for clarity
 export enum WebXRSessionEventType {
   UNSUPPORTED = 'unsupported',
@@ -36,6 +24,7 @@ export class WebXRSessionManager extends THREE.EventDispatcher<WebXRSessionManag
   private sessionOptions?: XRSessionInit;
   private onSessionEndedBound = this.onSessionEndedInternal.bind(this);
   private xrModeSupported?: boolean;
+  private waitingForXRSession = false;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -110,9 +99,15 @@ export class WebXRSessionManager extends THREE.EventDispatcher<WebXRSessionManag
       throw new Error('WebXR not supported');
     } else if (this.currentSession) {
       throw new Error('Session already started');
+    } else if (this.waitingForXRSession) {
+      throw new Error('Waiting for session to start');
     }
+    this.waitingForXRSession = true;
     navigator
       .xr!.requestSession(this.mode, this.sessionOptions)
+      .finally(() => {
+        this.waitingForXRSession = false;
+      })
       .then(this.onSessionStartedInternal.bind(this));
   }
 

@@ -1,6 +1,6 @@
 import 'xrblocks/addons/simulator/SimulatorAddons.js';
 
-import RAPIER from 'https://cdn.skypack.dev/@dimforge/rapier3d-simd-compat@0.17.0';
+import RAPIER from '@dimforge/rapier3d-simd-compat';
 import * as xb from 'xrblocks';
 
 import {BallPit} from './BallPit.js';
@@ -10,10 +10,20 @@ const depthMeshColliderUpdateFps = xb.getUrlParamFloat(
   5
 );
 
+const useSceneMesh = xb.getUrlParamBool('scenemesh', false);
+const sceneMeshDebug = xb.getUrlParamBool('scenemeshdebug', false);
+
 const options = new xb.Options();
-options.depth = new xb.DepthOptions(xb.xrDepthMeshPhysicsOptions);
-options.depth.depthMesh.updateFullResolutionGeometry = true;
-options.depth.depthMesh.colliderUpdateFps = depthMeshColliderUpdateFps;
+if (useSceneMesh) {
+  options.world.enableMeshDetection();
+  options.world.meshes.showDebugVisualizations = sceneMeshDebug;
+} else {
+  options.depth = new xb.DepthOptions(xb.xrDepthMeshPhysicsOptions);
+  options.depth.depthMesh.colliderUpdateFps = depthMeshColliderUpdateFps;
+  options.depth.matchDepthView = false;
+}
+options.reticles.enabled = false;
+options.controllers.performRaycastOnUpdate = false;
 options.xrButton = {
   ...options.xrButton,
   startText: '<i id="xrlogo"></i> LET THE FUN BEGIN',

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {FullScreenQuad} from 'three/addons/postprocessing/Pass.js';
+import type {SparkRenderer} from '@sparkjsdev/spark';
 
 import {XRDeviceCamera} from '../camera/XRDeviceCamera.js';
 import {Registry} from '../core/components/Registry';
@@ -7,7 +8,6 @@ import {XREffects} from '../core/components/XREffects';
 import {Options} from '../core/Options';
 import {Script} from '../core/Script';
 import {Depth} from '../depth/Depth';
-import {DepthMesh} from '../depth/DepthMesh';
 import {Input} from '../input/Input';
 
 import {SimulatorCamera} from './SimulatorCamera';
@@ -20,6 +20,9 @@ import {SimulatorInterface} from './SimulatorInterface';
 import {SimulatorOptions} from './SimulatorOptions';
 import {SimulatorScene} from './SimulatorScene';
 import {SimulatorUser} from './SimulatorUser';
+import {SimulatorWorld} from './SimulatorWorld';
+import {SparkRendererHolder} from '../utils/SparkRendererHolder';
+import {World} from '../world/World';
 
 export class Simulator extends Script {
   static dependencies = {
@@ -32,9 +35,11 @@ export class Simulator extends Script {
     registry: Registry,
     options: Options,
     depth: Depth,
+    world: World,
   };
-
+  editorIcon = 'simulation';
   simulatorScene = new SimulatorScene();
+  simulatorWorld = new SimulatorWorld();
   depth = new SimulatorDepth(this.simulatorScene);
   // Controller poses relative to the camera.
   simulatorControllerState = new SimulatorControllerState();
@@ -58,6 +63,8 @@ export class Simulator extends Script {
   // Render target for the virtual scene.
   virtualSceneRenderTarget?: THREE.WebGLRenderTarget;
   virtualSceneFullScreenQuad?: FullScreenQuad;
+  backgroundVideoQuad?: FullScreenQuad;
+  videoElement?: HTMLVideoElement;
 
   camera?: SimulatorCamera;
   options!: SimulatorOptions;
@@ -68,6 +75,8 @@ export class Simulator extends Script {
   private initialized = false;
   private renderSimulatorSceneToCanvasBound =
     this.renderSimulatorSceneToCanvas.bind(this);
+  private sparkRenderer?: SparkRenderer;
+  private registry?: Registry;
 
   constructor(
     private renderMainScene: (cameraOverride?: THREE.Camera) => void
@@ -86,6 +95,7 @@ export class Simulator extends Script {
     registry,
     options,
     depth,
+    world,
   }: {
     simulatorOptions: SimulatorOptions;
     input: Input;
@@ -96,16 +106,17 @@ export class Simulator extends Script {
     registry: Registry;
     options: Options;
     depth: Depth;
+    world: World;
   }) {
     if (this.initialized) return;
     // Get optional dependencies from the registry.
     const deviceCamera = registry.get(XRDeviceCamera);
-    const depthMesh = registry.get(DepthMesh);
     this.options = simulatorOptions;
     camera.position.copy(this.options.initialCameraPosition);
     this.userInterface.init(simulatorOptions, this.controls, this.hands);
     renderer.autoClearColor = false;
     await this.simulatorScene.init(simulatorOptions);
+    await this.simulatorWorld.init(options, world);
     this.hands.init({input});
     this.controls.init({camera, input, timer, renderer, simulatorOptions});
     if (deviceCamera && !this.camera) {
@@ -117,14 +128,36 @@ export class Simulator extends Script {
     if (options.depth.enabled) {
       this.renderDepthPass = true;
       this.depth.init(renderer, camera, depth);
-      if (options.depth.depthMesh.enabled && depthMesh) {
-        camera.add(depthMesh);
-      }
     }
     scene.add(camera);
 
     if (this.options.stereo.enabled) {
       this.setupStereoCameras(camera);
+    }
+
+    if (this.options.videoPath) {
+      this.videoElement = document.createElement('video');
+      this.videoElement.src = this.options.videoPath;
+      this.videoElement.loop = true;
+      this.videoElement.muted = true;
+      this.videoElement.play().catch((e) => {
+        console.error(
+          `Simulator: Failed to play video at ${this.options.videoPath}`,
+          e
+        );
+      });
+      this.videoElement.addEventListener('error', () => {
+        console.error(
+          `Simulator: Error loading video at ${this.options.videoPath}`,
+          this.videoElement?.error
+        );
+      });
+
+      const videoTexture = new THREE.VideoTexture(this.videoElement);
+      videoTexture.colorSpace = THREE.SRGBColorSpace;
+      this.backgroundVideoQuad = new FullScreenQuad(
+        new THREE.MeshBasicMaterial({map: videoTexture})
+      );
     }
 
     this.virtualSceneRenderTarget = new THREE.WebGLRenderTarget(
@@ -147,6 +180,7 @@ export class Simulator extends Script {
     this.renderer = renderer;
     this.mainCamera = camera;
     this.mainScene = scene;
+    this.registry = registry;
     this.initialized = true;
   }
 
@@ -226,6 +260,11 @@ export class Simulator extends Script {
         this.virtualSceneFullScreenQuad!.material as THREE.MeshBasicMaterial
       ).map = this.virtualSceneRenderTarget.texture;
     }
+    this.sparkRenderer =
+      this.sparkRenderer || this.registry!.get(SparkRendererHolder)?.renderer;
+    if (this.sparkRenderer) {
+      this.sparkRenderer.defaultView.encodeLinear = true;
+    }
     this.renderer.setRenderTarget(this.virtualSceneRenderTarget!);
     this.renderer.clear();
     this.renderMainScene(this.getRenderCamera());
@@ -248,7 +287,13 @@ export class Simulator extends Script {
   }
 
   private renderSimulatorSceneToCanvas(camera: THREE.Camera) {
+    if (this.sparkRenderer) {
+      this.sparkRenderer.defaultView.encodeLinear = false;
+    }
     this.renderer.setRenderTarget(null);
+    if (this.backgroundVideoQuad) {
+      this.backgroundVideoQuad.render(this.renderer);
+    }
     this.renderer.render(this.simulatorScene, camera);
     this.renderer.clearDepth();
   }

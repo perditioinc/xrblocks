@@ -75,6 +75,7 @@ const sidebars: SidebarsConfig = {
       collapsed: false,
       items: [
         'samples/Ballpit',
+        'samples/BalloonPop',
         'samples/Paint',
         'samples/Splash',
         'samples/Rain',
@@ -83,6 +84,7 @@ const sidebars: SidebarsConfig = {
         'samples/Math-Tutor',
         'samples/AI-Simulator',
         'samples/Virtual-Screens',
+        'samples/3DGS-Walkthrough',
       ],
     },
   ],
